@@ -1,4 +1,4 @@
-import { Touch } from './touch.js?v=2';
+import { Touch } from './touch.js?v=3';
 
 const $ = (id) => document.getElementById(id);
 
@@ -100,10 +100,14 @@ export class Session {
     } else if (m.t === 'bye') {
       this.end(m.why === 'replaced' ? 'К компьютеру подключились с другого устройства.' : 'Доступ закрыт на самом компьютере.');
     } else if (m.t === 'curimg') {
-      // Decode first, swap only when ready, so the pointer never blanks for a frame.
+      // The same shape can be re-sent many times (Windows hands out new cursor
+      // handles for one arrow); reloading it each time is what makes it blink.
       const url = 'data:image/png;base64,' + m.png;
+      if (url === this.curUrl) return;
+      this.curUrl = url;
       const img = new Image();
       img.onload = () => {
+        if (url !== this.curUrl) return;
         Object.assign(this.cur, { hx: m.hx, hy: m.hy, w: m.w, h: m.h });
         this.rc.src = url; // already decoded, so the swap shows no blank frame
         this.placeCursor();
@@ -184,7 +188,7 @@ export class Session {
         this.curHideTimer = null;
         this.curShown = false;
         this.rc.hidden = true;
-      }, 200);
+      }, 400);
     } else {
       this.placeCursor(); // keep moving while the hide is still pending
     }
