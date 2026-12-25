@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="style.css">
 <script src="mqtt.min.js" defer></script>
-<script src="app.js" type="module"></script>
+<script src="app.js?v=2" type="module"></script>
 </head>
 <body>
 <main id="home">
@@ -38,7 +38,7 @@
 </main>
 
 <div id="session" hidden>
-  <div id="stage"><canvas id="screen" width="16" height="9"></canvas><canvas id="rcursor" width="1" height="1" hidden></canvas></div>
+  <div id="stage"><canvas id="screen" width="16" height="9"></canvas></div>
   <p id="notice" role="status" hidden></p>
   <div id="panel" hidden></div>
   <textarea id="typing" aria-label="Ввод текста на компьютер" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>

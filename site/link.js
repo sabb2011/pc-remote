@@ -1,6 +1,6 @@
 // Connection to the PC: finds it through MQTT brokers, then talks directly
 // over WebRTC. Everything sent to a broker is encrypted with the access code.
-import { BROKERS, ICE_SERVERS } from './config.js';
+import { BROKERS, ICE_SERVERS } from './config.js?v=2';
 
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 export const CODE_LEN = 20;

@@ -1,4 +1,4 @@
-import { Touch } from './touch.js';
+import { Touch } from './touch.js?v=2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,9 +27,11 @@ export class Session {
     this.off = new AbortController();
     this.canvas = $('screen');
     this.g = this.canvas.getContext('2d', { alpha: false });
-    this.rc = $('rcursor'); // the PC's own pointer, drawn as a separate layer
-    this.rcx = this.rc.getContext('2d');
-    this.cur = { x: 0.5, y: 0.5, show: false, hx: 0, hy: 0, w: 0, h: 0 };
+    // The PC's own pointer, drawn as a separate layer. Created here (not in the
+    // HTML) so a cached old page can never mismatch this script and break.
+    this.rc = Object.assign(document.createElement('img'), { id: 'rcursor', alt: '', hidden: true });
+    $('stage').appendChild(this.rc);
+    this.cur = { x: 0.5, y: 0.5, hx: 0, hy: 0, w: 0, h: 0 };
     this.curShown = false; // debounced: a one-frame "hidden" must not blink
     this.view = { zoom: 1, x: 0, y: 0 };
     this.mods = new Set();
@@ -44,7 +46,9 @@ export class Session {
 
     $('session').hidden = false;
     this.notice('Жду изображение…');
-    const on = (t, e, f, o = {}) => t.addEventListener(e, f, { ...o, signal: this.off.signal });
+    // Tolerate a missing element (e.g. a cached older page), so one absent
+    // button can never stop the whole session from working.
+    const on = (t, e, f, o = {}) => t && t.addEventListener(e, f, { ...o, signal: this.off.signal });
     this.on = on;
     on(ctl, 'message', (e) => this.control(JSON.parse(e.data)));
     on(vid, 'message', (e) => this.video(e.data));
@@ -97,16 +101,14 @@ export class Session {
       this.end(m.why === 'replaced' ? 'К компьютеру подключились с другого устройства.' : 'Доступ закрыт на самом компьютере.');
     } else if (m.t === 'curimg') {
       // Decode first, swap only when ready, so the pointer never blanks for a frame.
+      const url = 'data:image/png;base64,' + m.png;
       const img = new Image();
       img.onload = () => {
-        Object.assign(this.cur, { hx: m.hx, hy: m.hy, w: m.w, h: m.h, img });
-        this.rc.width = m.w;
-        this.rc.height = m.h;
-        this.rcx.clearRect(0, 0, m.w, m.h);
-        this.rcx.drawImage(img, 0, 0);
+        Object.assign(this.cur, { hx: m.hx, hy: m.hy, w: m.w, h: m.h });
+        this.rc.src = url; // already decoded, so the swap shows no blank frame
         this.placeCursor();
       };
-      img.src = 'data:image/png;base64,' + m.png;
+      img.src = url;
     } else if (m.t === 'cur') {
       Object.assign(this.cur, { x: m.x, y: m.y });
       this.showCursor(m.show);
@@ -375,7 +377,7 @@ export class Session {
   // watch mode nothing is sent to the PC, so its cursor stops reacting to touch.
   setViewOnly(on) {
     this.viewOnly = on;
-    $('bWatch').setAttribute('aria-pressed', on);
+    $('bWatch')?.setAttribute('aria-pressed', on);
     $('session').classList.toggle('watching', on);
     if (on) {
       this.send({ t: 'rel' }); // let go of anything held down
