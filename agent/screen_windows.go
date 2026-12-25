@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"os"
 	"slices"
 	"unsafe"
 
@@ -143,7 +144,19 @@ func (c *capturer) prepare(screen uintptr, w, h int) error {
 	return nil
 }
 
-const srcCopy, captureBlt = 0x00CC0020, 0x40000000
+const srcCopy = 0x00CC0020
+
+// captureRop is the raster operation for the screen copy. CAPTUREBLT is left
+// OUT on purpose: called ~30 times a second it makes the real mouse cursor
+// flicker on the screen, and it is only needed for layered windows (the cursor
+// is sent as its own layer anyway). The env var only exists so the capture can
+// be exercised under Wine, which refuses a plain screen BitBlt.
+var captureRop uintptr = func() uintptr {
+	if os.Getenv("PCR_CAPTUREBLT") == "1" {
+		return srcCopy | 0x40000000
+	}
+	return srcCopy
+}()
 
 // grab returns the monitor's picture, no wider than maxW. The result is valid
 // until the next call.
@@ -162,9 +175,9 @@ func (c *capturer) grab(m monitor, maxW int) (frame, error) {
 	}
 	var ok uintptr
 	if w == m.w {
-		ok, _, _ = pBitBlt.Call(c.dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(m.x), uintptr(m.y), srcCopy|captureBlt)
+		ok, _, _ = pBitBlt.Call(c.dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(m.x), uintptr(m.y), captureRop)
 	} else {
-		ok, _, _ = pStretchBlt.Call(c.dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(m.x), uintptr(m.y), uintptr(m.w), uintptr(m.h), srcCopy|captureBlt)
+		ok, _, _ = pStretchBlt.Call(c.dc, 0, 0, uintptr(w), uintptr(h), screen, uintptr(m.x), uintptr(m.y), uintptr(m.w), uintptr(m.h), captureRop)
 	}
 	if ok == 0 {
 		return frame{}, errors.New("screen is not available")
