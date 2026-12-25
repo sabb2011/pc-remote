@@ -8,12 +8,14 @@ import (
 	"html/template"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"fyne.io/systray"
@@ -48,6 +50,9 @@ type config struct {
 	Code       string      `json:"code"`
 	Brokers    []string    `json:"brokers"`
 	ICEServers []iceServer `json:"ice_servers"`
+	// Locked is parental mode: only an administrator may stop the program,
+	// change the code or unlock it. The tray icon stays visible.
+	Locked bool `json:"locked"`
 }
 
 func onThread(f func() error) error {
@@ -250,6 +255,39 @@ func setAutostart(on bool) error {
 	return k.DeleteValue("PCRemote")
 }
 
+func elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
+
+func hidden(cmd *exec.Cmd) *exec.Cmd {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	return cmd
+}
+
+// Parental mode relaunches the agent through a scheduled task that runs with
+// the highest rights available to the administrator who created it. A standard
+// (child) account can neither delete this task nor end the elevated process it
+// starts, so the child cannot stop remote access; the administrator always can.
+const taskName = "PCRemote"
+
+func taskInstalled() bool {
+	return hidden(exec.Command("schtasks", "/Query", "/TN", taskName)).Run() == nil
+}
+
+func installTask() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return hidden(exec.Command("schtasks", "/Create", "/TN", taskName,
+		"/TR", `"`+exe+`" -quiet`, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F")).Run()
+}
+
+func removeTask() error {
+	if !taskInstalled() {
+		return nil
+	}
+	return hidden(exec.Command("schtasks", "/Delete", "/TN", taskName, "/F")).Run()
+}
+
 func singleInstance(wait bool) bool {
 	name, _ := windows.UTF16PtrFromString(`Local\PCRemoteAgent`)
 	for i := 0; ; i++ {
@@ -308,6 +346,16 @@ func main() {
 	systray.Run(func() { a.ready(!slices.Contains(os.Args, "-quiet")) }, nil)
 }
 
+// guard blocks a sensitive action in parental mode unless the program runs as
+// administrator, and points the way to elevate.
+func (a *app) guard() bool {
+	if a.cfg.Locked && !elevated() {
+		message("Включена родительская защита. Остановить программу, выключить доступ или сменить код можно только с правами администратора.\n\nВыберите «Перезапустить от администратора» — потребуется пароль администратора.")
+		return false
+	}
+	return true
+}
+
 func (a *app) ready(showCode bool) {
 	systray.SetIcon(iconOff)
 	a.status = systray.AddMenuItem("Подключение к сети…", "")
@@ -317,9 +365,10 @@ func (a *app) ready(showCode bool) {
 	a.kick = systray.AddMenuItem("Отключить того, кто подключён", "")
 	enabled := systray.AddMenuItemCheckbox("Разрешить удалённый доступ", "", true)
 	auto := systray.AddMenuItemCheckbox("Запускать вместе с Windows", "", autostart())
+	lock := systray.AddMenuItemCheckbox("Родительская защита (только администратор)", "", a.cfg.Locked)
 	systray.AddSeparator()
 	admin := systray.AddMenuItem("Перезапустить от администратора", "")
-	if windows.GetCurrentProcessToken().IsElevated() {
+	if elevated() {
 		admin.Hide()
 	}
 	reset := systray.AddMenuItem("Сменить код доступа…", "")
@@ -346,6 +395,9 @@ func (a *app) ready(showCode bool) {
 					srv.disconnect()
 				}
 			case <-enabled.ClickedCh:
+				if !a.guard() {
+					continue
+				}
 				if enabled.Checked() {
 					enabled.Uncheck()
 					a.stop()
@@ -353,7 +405,39 @@ func (a *app) ready(showCode bool) {
 					enabled.Check()
 					a.start()
 				}
+			case <-lock.ClickedCh:
+				if !elevated() {
+					message("Включать и выключать родительскую защиту можно только с правами администратора.\n\nВыберите «Перезапустить от администратора».")
+					continue
+				}
+				want := !lock.Checked()
+				if !want && !ask("Выключить родительскую защиту? Программу снова можно будет закрыть обычным способом.") {
+					continue
+				}
+				a.cfg.Locked = want
+				if err := a.save(); err != nil {
+					message("Не удалось сохранить настройку: " + err.Error())
+					continue
+				}
+				var err error
+				if want {
+					err = installTask()
+				} else {
+					err = removeTask()
+				}
+				if err != nil {
+					message("Защита сохранена, но автозапуск через планировщик изменить не удалось: " + err.Error())
+				}
+				if want {
+					lock.Check()
+					message("Родительская защита включена. Пока она активна, ребёнок (обычная учётная запись) не сможет закрыть программу или выключить доступ без пароля администратора.")
+				} else {
+					lock.Uncheck()
+				}
 			case <-auto.ClickedCh:
+				if !a.guard() {
+					continue
+				}
 				on := !auto.Checked()
 				if err := setAutostart(on); err != nil {
 					message("Не удалось изменить автозапуск: " + err.Error())
@@ -369,6 +453,9 @@ func (a *app) ready(showCode bool) {
 					systray.Quit()
 				}
 			case <-reset.ClickedCh:
+				if !a.guard() {
+					continue
+				}
 				if !ask("Создать новый код? Все устройства со старым кодом потеряют доступ.") {
 					continue
 				}
@@ -383,6 +470,9 @@ func (a *app) ready(showCode bool) {
 				}
 				a.showCode()
 			case <-quit.ClickedCh:
+				if !a.guard() {
+					continue
+				}
 				a.stop()
 				systray.Quit()
 			}
