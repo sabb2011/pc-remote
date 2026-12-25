@@ -33,3 +33,6 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{padding:0 0 6px;font-size:14p
 /* The PC's own pointer is part of the picture; the dot shows where it is headed. */
 #stage{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle cx='6' cy='6' r='3' fill='%23fff' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") 6 6,crosshair}
 @media(max-width:480px){#bar{gap:4px}#bar button{flex:1 0 auto;font-size:13px;padding:8px 6px}}
+/* Watch-only mode: no control, so no aiming cursor, and a clear reminder. */
+#session.watching #stage{cursor:default}
+#session.watching #stage::after{content:"Только просмотр";position:absolute;top:12px;left:12px;background:#1a2320;border:1px solid #33413b;color:#9baba4;font-size:13px;padding:4px 10px;border-radius:999px;pointer-events:none;z-index:2}

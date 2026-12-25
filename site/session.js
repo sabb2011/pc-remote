@@ -29,6 +29,7 @@ export class Session {
     this.g = this.canvas.getContext('2d', { alpha: false });
     this.view = { zoom: 1, x: 0, y: 0 };
     this.mods = new Set();
+    this.viewOnly = false; // "watch only": the site sends nothing to the PC
     this.info = { mons: [], cur: 0 };
     this.quality = 'balanced';
     this.touchMode = 'pad';
@@ -187,9 +188,12 @@ export class Session {
     requestAnimationFrame(() => this.flushMove());
   }
   flushMove() {
-    if (this.moveQueued) { this.moveQueued = false; this.send({ t: 'mm', x: this.pos[0], y: this.pos[1] }); }
+    if (!this.moveQueued) return;
+    this.moveQueued = false;
+    if (this.viewOnly) return;
+    this.send({ t: 'mm', x: this.pos[0], y: this.pos[1] });
   }
-  button(b, d) { this.flushMove(); this.send({ t: 'mb', b, d }); if (!d) this.releaseMods(); }
+  button(b, d) { if (this.viewOnly) return; this.flushMove(); this.send({ t: 'mb', b, d }); if (!d) this.releaseMods(); }
   click(b) { this.button(b, true); this.button(b, false); }
 
   bindMouse() {
@@ -215,6 +219,7 @@ export class Session {
   }
 
   scroll(dx, dy) {
+    if (this.viewOnly) return;
     this.sx = (this.sx ?? 0) + dx;
     this.sy = (this.sy ?? 0) + dy;
     const [ix, iy] = [Math.trunc(this.sx), Math.trunc(this.sy)];
@@ -226,7 +231,7 @@ export class Session {
   }
 
   // ---- keys ----
-  key(c, d) { this.send({ t: 'k', c, d }); }
+  key(c, d) { if (this.viewOnly) return; this.send({ t: 'k', c, d }); }
   press(...codes) {
     for (const c of codes) this.key(c, true);
     for (const c of codes.reverse()) this.key(c, false);
@@ -277,6 +282,7 @@ export class Session {
     this.on(box, 'focus', () => { reset(); $('bKeyboard').setAttribute('aria-pressed', 'true'); });
     this.on(box, 'blur', () => $('bKeyboard').setAttribute('aria-pressed', 'false'));
     this.on(box, 'input', (e) => {
+      if (this.viewOnly) { last = box.value; return; }
       const [a, b] = [Array.from(last), Array.from(box.value)];
       let i = 0;
       while (i < a.length && i < b.length && a[i] === b[i]) i++;
@@ -302,9 +308,29 @@ export class Session {
     // Keeps the phone keyboard open while the buttons are used.
     for (const el of [$('bar'), $('panel')]) this.on(el, 'pointerdown', (e) => { if (e.target.closest('button')) this.typing = document.activeElement === $('typing'); });
     for (const el of [$('bar'), $('panel')]) this.on(el, 'mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
-    this.on($('bKeyboard'), 'click', () => { if (this.typing) $('typing').blur(); else $('typing').focus(); });
+    this.on($('bKeyboard'), 'click', () => {
+      if (this.viewOnly) return this.flash('Включён просмотр: управление выключено');
+      if (this.typing) $('typing').blur(); else $('typing').focus();
+    });
     for (const p of ['Keys', 'Clip', 'View']) this.on($('b' + p), 'click', () => this.panel(this.open === p ? null : p));
+    this.on($('bWatch'), 'click', () => this.setViewOnly(!this.viewOnly));
     this.on($('bExit'), 'click', () => this.end());
+  }
+
+  // setViewOnly switches between controlling the PC and only watching it. In
+  // watch mode nothing is sent to the PC, so its cursor stops reacting to touch.
+  setViewOnly(on) {
+    this.viewOnly = on;
+    $('bWatch').setAttribute('aria-pressed', on);
+    $('session').classList.toggle('watching', on);
+    if (on) {
+      this.send({ t: 'rel' }); // let go of anything held down
+      this.mods.clear();
+      this.showMods();
+      $('typing').blur();
+      if (this.open === 'Keys' || this.open === 'Clip') this.panel(null);
+    }
+    this.flash(on ? 'Только просмотр — управление выключено' : 'Управление включено');
   }
 
   panel(name) {
@@ -332,7 +358,8 @@ export class Session {
   fillClip() {
     $('clipSend').onclick = () => {
       const s = $('clipText').value;
-      if (s.length > 12000) this.flash('Слишком длинный текст: можно до 12 000 знаков');
+      if (this.viewOnly) this.flash('Включён просмотр: управление выключено');
+      else if (s.length > 12000) this.flash('Слишком длинный текст: можно до 12 000 знаков');
       else this.send({ t: 'clipset', s });
     };
     $('clipGet').onclick = () => this.send({ t: 'clipget' });
