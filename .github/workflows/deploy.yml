@@ -31,6 +31,8 @@ jobs:
         with: { go-version-file: agent/go.mod, cache-dependency-path: agent/go.sum }
       - id: pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - name: Сборка PCRemote.exe
         working-directory: agent
         env:
