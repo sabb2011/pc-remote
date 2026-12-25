@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"image"
 	"log"
 	"math"
@@ -285,6 +286,7 @@ func (s *session) run() {
 	var cur cursorReport
 	cur.show = true // force the first report
 	var curHandle uintptr
+	var curSum uint32
 
 	tick := time.NewTicker(33 * time.Millisecond)
 	defer tick.Stop()
@@ -336,7 +338,7 @@ func (s *session) run() {
 			s.send(map[string]any{"t": "blind", "on": false})
 			d.reset()
 		}
-		s.sendCursor(mons[i], &cur, &curHandle)
+		s.sendCursor(mons[i], &cur, &curHandle, &curSum)
 		rects, q := d.changed(f), p.quality
 		if rects != nil {
 			lastChange = time.Now()
@@ -356,16 +358,26 @@ type cursorReport struct {
 
 // sendCursor reports the pointer as a separate layer over the control channel:
 // its shape (only when it changes) and its position within the shown monitor.
-func (s *session) sendCursor(m monitor, last *cursorReport, lastHandle *uintptr) {
+var forceCursor = os.Getenv("PCR_FORCE_CURSOR") == "1" // diagnostic only
+
+func (s *session) sendCursor(m monitor, last *cursorReport, lastHandle *uintptr, lastSum *uint32) {
 	x, y, show, h := readCursor()
+	if forceCursor {
+		show = true
+	}
 	sx := float64(x-m.x) / float64(m.w)
 	sy := float64(y-m.y) / float64(m.h)
 	vis := show && sx >= -0.02 && sx <= 1.02 && sy >= -0.02 && sy <= 1.02
 	if vis && h != 0 && h != *lastHandle {
+		*lastHandle = h
+		// Windows hands out new handles for the same arrow; send the picture only
+		// when its pixels truly change, so the viewer never reloads it needlessly.
 		if img, hx, hy, w, ch, ok := cursorImage(h); ok {
-			s.send(map[string]any{"t": "curimg", "png": base64.StdEncoding.EncodeToString(img),
-				"hx": hx, "hy": hy, "w": w, "h": ch})
-			*lastHandle = h
+			if sum := crc32.ChecksumIEEE(img); sum != *lastSum {
+				*lastSum = sum
+				s.send(map[string]any{"t": "curimg", "png": base64.StdEncoding.EncodeToString(img),
+					"hx": hx, "hy": hy, "w": w, "h": ch})
+			}
 		}
 	}
 	if vis != last.show || math.Abs(sx-last.x) > 0.0004 || math.Abs(sy-last.y) > 0.0004 {

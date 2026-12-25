@@ -1,4 +1,4 @@
-import { Touch } from './touch.js?v=4';
+import { Touch } from './touch.js?v=5';
 
 const $ = (id) => document.getElementById(id);
 
@@ -455,9 +455,13 @@ export class Session {
     hint();
     $('full').hidden = !document.fullscreenEnabled;
     $('full').onclick = async () => {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        screen.orientation?.unlock?.();
+      } else {
         await document.documentElement.requestFullscreen();
+        // Turn the phone to landscape: a remote screen is wider than it is tall.
+        try { await screen.orientation?.lock?.('landscape'); } catch { /* unsupported, e.g. iOS */ }
         // Lets Esc, Win and Alt+Tab reach the remote PC in Chrome and Edge.
         navigator.keyboard?.lock?.().catch(() => {});
       }

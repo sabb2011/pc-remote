@@ -23,8 +23,10 @@ details{margin-top:32px;color:var(--dim)}summary{cursor:pointer;min-height:32px}
 #screen{position:absolute;left:0;top:0;transform-origin:0 0}
 #rcursor{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;z-index:1;image-rendering:auto}
 #notice{position:absolute;top:12px;left:50%;transform:translateX(-50%);margin:0;padding:8px 14px;background:#1a2320;border:1px solid #33413b;border-radius:8px;max-width:92vw;width:max-content;font-size:14px;pointer-events:none}
-#bar{display:flex;gap:6px;padding:6px max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-bottom));background:#111715;overflow-x:auto;justify-content:safe center}
-#bar button{flex:none;font-size:14px;padding:8px 12px}.danger{color:#ff9274}
+#bar{display:flex;gap:8px;padding:8px max(8px,env(safe-area-inset-left)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-right));background:#111715;overflow-x:auto;justify-content:safe center}
+#bar button{flex:none;display:grid;place-items:center;width:52px;height:46px;padding:0}
+#bar button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.danger{color:#ff9274}
 [aria-expanded=true],[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
 #panel{background:#111715;border-top:1px solid #33413b;padding:12px;max-height:46dvh;overflow:auto}
 .row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}.row:last-child{margin-bottom:0}.row button{font-size:14px;padding:8px 12px}
@@ -33,7 +35,7 @@ fieldset{border:0;padding:0;margin:0 0 12px}legend{padding:0 0 6px;font-size:14p
 #typing{position:absolute;left:0;bottom:60px;width:1px;height:1px;opacity:0;border:0;padding:0;resize:none;font-size:16px;pointer-events:none}
 /* The PC's own pointer is part of the picture; the dot shows where it is headed. */
 #stage{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle cx='6' cy='6' r='3' fill='%23fff' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") 6 6,crosshair}
-@media(max-width:480px){#bar{gap:4px}#bar button{flex:1 0 auto;font-size:13px;padding:8px 6px}}
+@media(max-width:380px){#bar{gap:5px}#bar button{width:46px}}
 /* Watch-only mode: no control, so no aiming cursor, and a clear reminder. */
 #session.watching #stage{cursor:default}
 #session.watching #stage::after{content:"Только просмотр";position:absolute;top:12px;left:12px;background:#1a2320;border:1px solid #33413b;color:#9baba4;font-size:13px;padding:4px 10px;border-radius:999px;pointer-events:none;z-index:2}

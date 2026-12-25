@@ -1,5 +1,5 @@
-import { connect, normalizeCode, CODE_LEN } from './link.js?v=4';
-import { Session } from './session.js?v=4';
+import { connect, normalizeCode, CODE_LEN } from './link.js?v=5';
+import { Session } from './session.js?v=5';
 
 const $ = (id) => document.getElementById(id);
 const pretty = (c) => c.match(/.{1,4}/g)?.join('-') ?? '';
