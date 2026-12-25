@@ -1,0 +1,68 @@
+package main
+
+import (
+	"testing"
+	"time"
+	"unsafe"
+)
+
+var (
+	pGetCursorPos     = user32.NewProc("GetCursorPos")
+	pGetAsyncKeyState = user32.NewProc("GetAsyncKeyState")
+)
+
+func keyDown(vk uintptr) bool { r, _, _ := pGetAsyncKeyState.Call(vk); return r&0x8000 != 0 }
+
+func TestMouseMove(t *testing.T) {
+	m := monitors()[0]
+	s := newInputState()
+	for _, c := range [][2]float64{{0, 0}, {.5, .25}, {1, 1}} {
+		s.move(0, c[0], c[1])
+		time.Sleep(50 * time.Millisecond)
+		var p struct{ x, y int32 }
+		pGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
+		wx, wy := m.x+int(c[0]*float64(m.w-1)+.5), m.y+int(c[1]*float64(m.h-1)+.5)
+		if int(p.x) != wx || int(p.y) != wy {
+			t.Errorf("move %v: at %d,%d, want %d,%d", c, p.x, p.y, wx, wy)
+		}
+	}
+}
+
+func TestKeysAreReleased(t *testing.T) {
+	s := newInputState()
+	s.key("ShiftLeft", true)
+	time.Sleep(50 * time.Millisecond)
+	if !keyDown(0x10) {
+		t.Error("shift is not down")
+	}
+	s.releaseAll()
+	time.Sleep(50 * time.Millisecond)
+	if keyDown(0x10) {
+		t.Error("shift is stuck")
+	}
+}
+
+func TestClipboard(t *testing.T) {
+	want := "Привет 👋\r\nline"
+	if err := setClipboard(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := getClipboard(); got != want || err != nil {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+func TestCapture(t *testing.T) {
+	onThread(func() error {
+		var c capturer
+		defer c.release()
+		m := monitors()[0]
+		for _, w := range []int{0, 640} {
+			f, err := c.grab(m, w)
+			if err != nil || len(f.pix) != f.w*f.h*4 || (w > 0 && f.w != w) {
+				t.Errorf("maxW %d: %dx%d %v", w, f.w, f.h, err)
+			}
+		}
+		return nil
+	})
+}

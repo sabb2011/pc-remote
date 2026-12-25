@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src wss:; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#111715">
+<title>PC Remote</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+<script src="mqtt.min.js" defer></script>
+<script src="app.js" type="module"></script>
+</head>
+<body>
+<main id="home">
+  <header><img src="icon.png" alt="" width="44" height="44"><h1>PC Remote</h1></header>
+  <section id="saved" hidden><h2>Мои компьютеры</h2><ul id="savedList"></ul></section>
+  <form id="form">
+    <label for="code">Код доступа</label>
+    <input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" maxlength="40">
+    <label class="check"><input id="remember" type="checkbox"> Запомнить на этом устройстве</label>
+    <button class="primary" type="submit" id="go">Подключиться</button>
+  </form>
+  <div id="status" role="status" hidden><span id="statusText"></span><button type="button" id="cancel">Отмена</button></div>
+  <p id="error" role="alert" hidden></p>
+  <details>
+    <summary>Как подключить компьютер</summary>
+    <ol>
+      <li>На компьютере с Windows 10 или 11 скачайте и запустите <a href="PCRemote.exe" download>PCRemote.exe</a>.</li>
+      <li>Программа откроет страницу с кодом доступа. Введите код здесь или отсканируйте QR-код телефоном.</li>
+      <li>В меню значка рядом с часами включите «Запускать вместе с Windows», чтобы компьютер был доступен после перезагрузки.</li>
+    </ol>
+  </details>
+</main>
+
+<div id="session" hidden>
+  <div id="stage"><canvas id="screen" width="16" height="9"></canvas></div>
+  <p id="notice" role="status" hidden></p>
+  <div id="panel" hidden></div>
+  <textarea id="typing" aria-label="Ввод текста на компьютер" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+  <nav id="bar" aria-label="Управление сеансом">
+    <button type="button" id="bKeyboard">Клавиатура</button>
+    <button type="button" id="bKeys" aria-expanded="false">Клавиши</button>
+    <button type="button" id="bClip" aria-expanded="false">Буфер</button>
+    <button type="button" id="bView" aria-expanded="false">Экран</button>
+    <button type="button" id="bExit" class="danger">Выйти</button>
+  </nav>
+</div>
+
+<template id="tKeys">
+  <div class="row" id="mods">
+    <button type="button" data-mod="ControlLeft" aria-pressed="false">Ctrl</button>
+    <button type="button" data-mod="AltLeft" aria-pressed="false">Alt</button>
+    <button type="button" data-mod="ShiftLeft" aria-pressed="false">Shift</button>
+    <button type="button" data-mod="MetaLeft" aria-pressed="false">Win</button>
+  </div>
+  <div class="row" id="plain"></div>
+  <div class="row" id="combos"></div>
+</template>
+<template id="tClip">
+  <label for="clipText">Текст для буфера обмена</label>
+  <textarea id="clipText" rows="4"></textarea>
+  <div class="row"><button type="button" id="clipSend">Отправить на компьютер</button><button type="button" id="clipGet">Взять с компьютера</button></div>
+</template>
+<template id="tView">
+  <fieldset id="vMon"><legend>Монитор</legend><div class="row"></div></fieldset>
+  <fieldset id="vQ"><legend>Качество</legend><div class="row">
+    <button type="button" data-q="fast">Быстро</button><button type="button" data-q="balanced">Обычное</button><button type="button" data-q="sharp">Чёткое</button></div></fieldset>
+  <fieldset id="vTouch"><legend>Палец работает как</legend><div class="row">
+    <button type="button" data-touch="pad">Тачпад</button><button type="button" data-touch="direct">Касание экрана</button></div>
+    <p class="hint" id="touchHint"></p></fieldset>
+  <div class="row"><button type="button" id="full">На весь экран</button></div>
+</template>
+</body>
+</html>

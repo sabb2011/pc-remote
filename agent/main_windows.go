@@ -1,0 +1,372 @@
+// PC Remote: lets the owner of this PC control it from a web page.
+package main
+
+import (
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"html/template"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"fyne.io/systray"
+	"github.com/pion/webrtc/v4"
+	qrcode "github.com/skip2/go-qrcode"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+// siteURL is the address of the web page; the GitHub build fills it in.
+var siteURL = ""
+
+//go:embed assets/idle.ico
+var iconIdle []byte
+
+//go:embed assets/active.ico
+var iconActive []byte
+
+//go:embed assets/off.ico
+var iconOff []byte
+
+//go:embed assets/code.html
+var codePage string
+
+type iceServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+type config struct {
+	Code       string      `json:"code"`
+	Brokers    []string    `json:"brokers"`
+	ICEServers []iceServer `json:"ice_servers"`
+}
+
+func onThread(f func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return f()
+}
+
+type app struct {
+	dir string
+	cfg config
+
+	mu      sync.Mutex
+	sig     *signaler
+	srv     *server
+	enabled bool
+	online  bool
+	active  bool
+
+	status *systray.MenuItem
+	kick   *systray.MenuItem
+}
+
+func (a *app) load() error {
+	a.cfg = config{
+		Brokers: []string{"wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt"},
+		ICEServers: []iceServer{{URLs: []string{
+			"stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478", "stun:stun.sipnet.ru:3478"}}},
+	}
+	b, err := os.ReadFile(filepath.Join(a.dir, "config.json"))
+	if err == nil {
+		if err := json.Unmarshal(b, &a.cfg); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	a.cfg.Code = normalizeCode(a.cfg.Code)
+	if len(a.cfg.Code) == codeLen {
+		return nil
+	}
+	a.cfg.Code = newCode()
+	return a.save()
+}
+
+func (a *app) save() error {
+	b, _ := json.MarshalIndent(a.cfg, "", "  ")
+	return os.WriteFile(filepath.Join(a.dir, "config.json"), b, 0o600)
+}
+
+func (a *app) start() error {
+	sec, err := deriveSecrets(a.cfg.Code)
+	if err != nil {
+		return err
+	}
+	var ice []webrtc.ICEServer
+	for _, s := range a.cfg.ICEServers {
+		ice = append(ice, webrtc.ICEServer{URLs: s.URLs, Username: s.Username, Credential: s.Credential})
+	}
+	srv := &server{ice: ice}
+	srv.onActive = func(on bool) {
+		a.mu.Lock()
+		if a.srv == srv {
+			a.active = on
+		}
+		a.mu.Unlock()
+		a.show()
+	}
+	a.mu.Lock()
+	a.srv, a.enabled = srv, true
+	a.mu.Unlock()
+	sig := startSignaler(sec, a.cfg.Brokers, srv.offer, func(on bool) {
+		a.mu.Lock()
+		if a.srv == srv {
+			a.online = on
+		}
+		a.mu.Unlock()
+		a.show()
+	})
+	a.mu.Lock()
+	a.sig = sig
+	a.mu.Unlock()
+	a.show()
+	return nil
+}
+
+func (a *app) stop() {
+	a.mu.Lock()
+	sig, srv := a.sig, a.srv
+	a.sig, a.srv = nil, nil
+	a.enabled, a.online, a.active = false, false, false
+	a.mu.Unlock()
+	if sig != nil {
+		sig.stop()
+	}
+	if srv != nil {
+		srv.shutdown()
+	}
+	a.show()
+}
+
+func (a *app) show() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	text, icon := "Подключение к сети…", iconOff
+	switch {
+	case !a.enabled:
+		text = "Доступ выключен"
+	case a.active:
+		text, icon = "Компьютером управляют удалённо", iconActive
+	case a.online:
+		text, icon = "Готов к подключению", iconIdle
+	}
+	systray.SetIcon(icon)
+	systray.SetTooltip("PC Remote: " + text)
+	a.status.SetTitle(text)
+	if a.active {
+		a.kick.Enable()
+	} else {
+		a.kick.Disable()
+	}
+}
+
+// showCode opens a local page with the access code. It lies next to the
+// config, which holds the same code.
+func (a *app) showCode() {
+	link, qr := "", template.URL("")
+	if siteURL != "" {
+		link = siteURL + "#" + a.cfg.Code
+		if png, err := qrcode.Encode(link, qrcode.Medium, 440); err == nil {
+			qr = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(png))
+		}
+	}
+	name, _ := os.Hostname()
+	path := filepath.Join(a.dir, "code.html")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err == nil {
+		err = template.Must(template.New("").Parse(codePage)).Execute(f, map[string]any{
+			"Code": prettyCode(a.cfg.Code), "Link": link, "QR": qr, "Name": name, "Site": siteURL})
+		f.Close()
+	}
+	if err == nil {
+		err = shellOpen("open", path, "")
+	}
+	if err != nil {
+		log.Printf("code page: %v", err)
+		message("Код доступа: " + prettyCode(a.cfg.Code))
+	}
+}
+
+func shellOpen(verb, file, args string) error {
+	v, _ := windows.UTF16PtrFromString(verb)
+	f, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return err
+	}
+	p, _ := windows.UTF16PtrFromString(args)
+	return windows.ShellExecute(0, v, f, p, nil, windows.SW_SHOWNORMAL)
+}
+
+func ask(text string) bool {
+	t, _ := windows.UTF16PtrFromString(text)
+	c, _ := windows.UTF16PtrFromString("PC Remote")
+	r, _ := windows.MessageBox(0, t, c, windows.MB_YESNO|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
+	return r == 6
+}
+
+func message(text string) {
+	t, _ := windows.UTF16PtrFromString(text)
+	c, _ := windows.UTF16PtrFromString("PC Remote")
+	windows.MessageBox(0, t, c, windows.MB_OK|windows.MB_ICONINFORMATION|windows.MB_SETFOREGROUND)
+}
+
+const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
+
+func autostartCommand() string {
+	exe, _ := os.Executable()
+	return `"` + exe + `" -quiet`
+}
+
+func autostart() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue("PCRemote")
+	return err == nil && strings.EqualFold(v, autostartCommand())
+}
+
+func setAutostart(on bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if on {
+		return k.SetStringValue("PCRemote", autostartCommand())
+	}
+	return k.DeleteValue("PCRemote")
+}
+
+func singleInstance(wait bool) bool {
+	name, _ := windows.UTF16PtrFromString(`Local\PCRemoteAgent`)
+	for i := 0; ; i++ {
+		h, err := windows.CreateMutex(nil, false, name)
+		if err == nil {
+			return true
+		}
+		if h != 0 {
+			windows.CloseHandle(h)
+		}
+		if !wait || i > 50 {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func main() {
+	enableDPIAwareness()
+	if !singleInstance(slices.Contains(os.Args, "-wait")) {
+		message("PC Remote уже запущен. Его значок рядом с часами.")
+		return
+	}
+	base, err := os.UserConfigDir()
+	if err != nil {
+		message("Не найдена папка настроек: " + err.Error())
+		return
+	}
+	a := &app{dir: filepath.Join(base, "PCRemote")}
+	os.MkdirAll(a.dir, 0o700)
+	if f, err := os.Create(filepath.Join(a.dir, "log.txt")); err == nil {
+		log.SetOutput(f)
+	}
+	if err := a.load(); err != nil {
+		message("Не удалось прочитать или сохранить настройки в " + a.dir + ":\n" + err.Error())
+		return
+	}
+	systray.Run(func() { a.ready(!slices.Contains(os.Args, "-quiet")) }, nil)
+}
+
+func (a *app) ready(showCode bool) {
+	systray.SetIcon(iconOff)
+	a.status = systray.AddMenuItem("Подключение к сети…", "")
+	a.status.Disable()
+	systray.AddSeparator()
+	code := systray.AddMenuItem("Показать код доступа", "")
+	a.kick = systray.AddMenuItem("Отключить того, кто подключён", "")
+	enabled := systray.AddMenuItemCheckbox("Разрешить удалённый доступ", "", true)
+	auto := systray.AddMenuItemCheckbox("Запускать вместе с Windows", "", autostart())
+	systray.AddSeparator()
+	admin := systray.AddMenuItem("Перезапустить от администратора", "")
+	if windows.GetCurrentProcessToken().IsElevated() {
+		admin.Hide()
+	}
+	reset := systray.AddMenuItem("Сменить код доступа…", "")
+	systray.AddSeparator()
+	quit := systray.AddMenuItem("Выход", "")
+
+	if err := a.start(); err != nil {
+		log.Printf("start: %v", err)
+	}
+	if showCode {
+		a.showCode()
+	}
+
+	go func() {
+		for {
+			select {
+			case <-code.ClickedCh:
+				a.showCode()
+			case <-a.kick.ClickedCh:
+				a.mu.Lock()
+				srv := a.srv
+				a.mu.Unlock()
+				if srv != nil {
+					srv.disconnect()
+				}
+			case <-enabled.ClickedCh:
+				if enabled.Checked() {
+					enabled.Uncheck()
+					a.stop()
+				} else {
+					enabled.Check()
+					a.start()
+				}
+			case <-auto.ClickedCh:
+				on := !auto.Checked()
+				if err := setAutostart(on); err != nil {
+					message("Не удалось изменить автозапуск: " + err.Error())
+				} else if on {
+					auto.Check()
+				} else {
+					auto.Uncheck()
+				}
+			case <-admin.ClickedCh:
+				exe, _ := os.Executable()
+				if shellOpen("runas", exe, "-quiet -wait") == nil {
+					a.stop()
+					systray.Quit()
+				}
+			case <-reset.ClickedCh:
+				if !ask("Создать новый код? Все устройства со старым кодом потеряют доступ.") {
+					continue
+				}
+				on := enabled.Checked()
+				a.stop()
+				a.cfg.Code = newCode()
+				if err := a.save(); err != nil {
+					message("Не удалось сохранить новый код: " + err.Error())
+				}
+				if on {
+					a.start()
+				}
+				a.showCode()
+			case <-quit.ClickedCh:
+				a.stop()
+				systray.Quit()
+			}
+		}
+	}()
+}

@@ -1,0 +1,45 @@
+name: Сборка и публикация
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache-dependency-path: agent/go.sum }
+      # Input and clipboard tests need an interactive desktop, so only the core runs here.
+      - run: go test -run "Secrets|Differ|Encode" .
+        working-directory: agent
+  deploy:
+    needs: test-windows
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: agent/go.mod, cache-dependency-path: agent/go.sum }
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Сборка PCRemote.exe
+        working-directory: agent
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: 0
+          SITE: ${{ steps.pages.outputs.base_url }}/
+        run: go build -trimpath -ldflags "-s -w -H windowsgui -X main.siteURL=$SITE" -o ../site/PCRemote.exe .
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: publish
+        uses: actions/deploy-pages@v4
