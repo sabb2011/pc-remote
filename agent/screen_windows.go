@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
+	"image"
+	"image/png"
 	"slices"
 	"unsafe"
 
@@ -22,6 +26,7 @@ var (
 	pDrawIconEx          = user32.NewProc("DrawIconEx")
 	pSetDpiAwareness     = user32.NewProc("SetProcessDpiAwarenessContext")
 
+	pGetObjectW         = gdi32.NewProc("GetObjectW")
 	pCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	pDeleteDC           = gdi32.NewProc("DeleteDC")
 	pCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
@@ -164,36 +169,134 @@ func (c *capturer) grab(m monitor, maxW int) (frame, error) {
 	if ok == 0 {
 		return frame{}, errors.New("screen is not available")
 	}
-	c.drawCursor(m, float64(w)/float64(m.w))
+	// The cursor is not drawn here: it is sent as a separate layer, so it never
+	// goes through JPEG and never flickers or lags behind the picture.
 	pGdiFlush.Call()
 	return frame{w, h, c.bits}, nil
 }
 
-func (c *capturer) drawCursor(m monitor, scale float64) {
-	var ci struct {
-		size, flags uint32
-		cursor      uintptr
-		x, y        int32
-	}
+type cursorData struct {
+	size, flags uint32
+	cursor      uintptr
+	x, y        int32
+}
+
+// readCursor returns the pointer position in screen pixels, whether it is
+// visible, and the handle of its current shape.
+func readCursor() (x, y int, show bool, handle uintptr) {
+	var ci cursorData
 	ci.size = uint32(unsafe.Sizeof(ci))
-	if r, _, _ := pGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || ci.flags&1 == 0 || ci.cursor == 0 {
-		return
+	if r, _, _ := pGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 {
+		return 0, 0, false, 0
 	}
+	return int(ci.x), int(ci.y), ci.flags&1 != 0, ci.cursor
+}
+
+type gdiBitmap struct {
+	bmType                int32
+	bmWidth, bmHeight     int32
+	bmWidthBytes          int32
+	bmPlanes, bmBitsPixel uint16
+	bmBits                uintptr
+}
+
+func bmiHeader(w, h int) [40]byte {
+	var b [40]byte
+	binary.LittleEndian.PutUint32(b[0:], 40)
+	binary.LittleEndian.PutUint32(b[4:], uint32(int32(w)))
+	binary.LittleEndian.PutUint32(b[8:], uint32(int32(-h))) // negative: top-down
+	binary.LittleEndian.PutUint16(b[12:], 1)
+	binary.LittleEndian.PutUint16(b[14:], 32)
+	return b
+}
+
+// cursorImage rasterizes any cursor — colour, alpha or old monochrome — into a
+// PNG with transparency, by letting Windows draw it once on black and once on
+// white and recovering the alpha from the difference. Returns the hotspot too.
+func cursorImage(handle uintptr) (data []byte, hotX, hotY, w, h int, ok bool) {
 	var ii struct {
 		icon        int32
 		hotX, hotY  uint32
 		mask, color uintptr
 	}
-	if r, _, _ := pGetIconInfo.Call(ci.cursor, uintptr(unsafe.Pointer(&ii))); r == 0 {
+	if r, _, _ := pGetIconInfo.Call(handle, uintptr(unsafe.Pointer(&ii))); r == 0 {
 		return
 	}
-	if ii.mask != 0 {
-		pDeleteObject.Call(ii.mask)
+	defer func() {
+		if ii.mask != 0 {
+			pDeleteObject.Call(ii.mask)
+		}
+		if ii.color != 0 {
+			pDeleteObject.Call(ii.color)
+		}
+	}()
+	src := ii.color
+	if src == 0 {
+		src = ii.mask
 	}
-	if ii.color != 0 {
-		pDeleteObject.Call(ii.color)
+	var bm gdiBitmap
+	if r, _, _ := pGetObjectW.Call(src, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm))); r == 0 {
+		return
 	}
-	x := int(float64(int(ci.x)-m.x)*scale) - int(ii.hotX)
-	y := int(float64(int(ci.y)-m.y)*scale) - int(ii.hotY)
-	pDrawIconEx.Call(c.dc, uintptr(x), uintptr(y), ci.cursor, 0, 0, 0, 0, 3)
+	w, h = int(bm.bmWidth), int(bm.bmHeight)
+	if ii.color == 0 {
+		h /= 2 // a monochrome mask stores the AND half above the XOR half
+	}
+	if w <= 0 || h <= 0 || w > 256 || h > 256 {
+		return
+	}
+	dc, _, _ := pCreateCompatibleDC.Call(0)
+	if dc == 0 {
+		return
+	}
+	defer pDeleteDC.Call(dc)
+	bi := bmiHeader(w, h)
+	var bitsPtr unsafe.Pointer
+	dib, _, _ := pCreateDIBSection.Call(dc, uintptr(unsafe.Pointer(&bi)), 0, uintptr(unsafe.Pointer(&bitsPtr)), 0, 0)
+	if dib == 0 || bitsPtr == nil {
+		return
+	}
+	defer pDeleteObject.Call(dib)
+	old, _, _ := pSelectObject.Call(dc, dib)
+	defer pSelectObject.Call(dc, old)
+	bits := unsafe.Slice((*byte)(bitsPtr), w*h*4)
+
+	render := func(fill byte) []byte {
+		for i := range bits {
+			bits[i] = fill
+		}
+		pDrawIconEx.Call(dc, 0, 0, handle, 0, 0, 0, 0, 3) // DI_NORMAL
+		pGdiFlush.Call()
+		return append([]byte(nil), bits...)
+	}
+	black, white := render(0x00), render(0xff)
+
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for i := 0; i < w*h; i++ {
+		b, wt, o := black[i*4:], white[i*4:], img.Pix[i*4:]
+		a := 0
+		for c := 0; c < 3; c++ { // alpha = 255 - (white - black), largest channel
+			if d := 255 - (int(wt[c]) - int(b[c])); d > a {
+				a = d
+			}
+		}
+		if a <= 0 {
+			continue // left fully transparent
+		}
+		if a > 255 {
+			a = 255
+		}
+		un := func(v byte) uint8 { // undo blending over black: straight = v*255/a
+			if n := int(v) * 255 / a; n < 255 {
+				return uint8(n)
+			}
+			return 255
+		}
+		o[0], o[1], o[2], o[3] = un(b[2]), un(b[1]), un(b[0]), uint8(a)
+	}
+	var buf bytes.Buffer
+	if png.Encode(&buf, img) != nil {
+		return
+	}
+	return buf.Bytes(), int(ii.hotX), int(ii.hotY), w, h, true
 }

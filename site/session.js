@@ -27,6 +27,8 @@ export class Session {
     this.off = new AbortController();
     this.canvas = $('screen');
     this.g = this.canvas.getContext('2d', { alpha: false });
+    this.rc = $('rcursor'); // the PC's own pointer, drawn as a separate layer
+    this.cur = { x: 0.5, y: 0.5, show: false, hx: 0, hy: 0, w: 0 };
     this.view = { zoom: 1, x: 0, y: 0 };
     this.mods = new Set();
     this.viewOnly = false; // "watch only": the site sends nothing to the PC
@@ -91,6 +93,13 @@ export class Session {
       if (this.open === 'View') this.fillView();
     } else if (m.t === 'bye') {
       this.end(m.why === 'replaced' ? 'К компьютеру подключились с другого устройства.' : 'Доступ закрыт на самом компьютере.');
+    } else if (m.t === 'curimg') {
+      this.rc.src = 'data:image/png;base64,' + m.png;
+      Object.assign(this.cur, { hx: m.hx, hy: m.hy, w: m.w });
+      this.placeCursor();
+    } else if (m.t === 'cur') {
+      Object.assign(this.cur, { x: m.x, y: m.y, show: m.show });
+      this.placeCursor();
     } else if (m.t === 'blind') {
       this.notice(m.on ? 'Экран недоступен: на компьютере открыт запрос администратора (UAC) или экран блокировки.' : '');
     } else if (m.t === 'clip') {
@@ -147,6 +156,21 @@ export class Session {
     v.x = fit(w * this.scale, s.width, v.x);
     v.y = fit(h * this.scale, s.height, v.y);
     this.canvas.style.transform = `translate(${v.x}px,${v.y}px) scale(${this.scale})`;
+    this.placeCursor();
+  }
+
+  // placeCursor puts the PC's pointer layer where the real cursor is, scaled to
+  // match the picture, with its hotspot on the exact point.
+  placeCursor() {
+    const el = this.rc;
+    const c = this.cur;
+    const mon = this.info.mons[this.info.cur];
+    if (!c.show || !c.w || !mon || !this.scale) { el.hidden = true; return; }
+    const cs = this.scale * (this.canvas.width / mon.w);
+    el.hidden = false;
+    el.style.width = `${c.w * cs}px`;
+    el.style.left = `${this.view.x + c.x * this.canvas.width * this.scale - c.hx * cs}px`;
+    el.style.top = `${this.view.y + c.y * this.canvas.height * this.scale - c.hy * cs}px`;
   }
 
   // A point on the page as a share of the remote screen, 0..1.

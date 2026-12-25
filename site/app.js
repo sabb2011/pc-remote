@@ -4,6 +4,7 @@ import { Session } from './session.js';
 const $ = (id) => document.getElementById(id);
 const pretty = (c) => c.match(/.{1,4}/g)?.join('-') ?? '';
 const STORE = 'pcremote.saved';
+const E2E = new URLSearchParams(location.search).has('e2e'); // read before the URL is cleaned
 
 const ERRORS = {
   brokers: 'Нет связи с серверами поиска. Проверьте интернет или попробуйте другую сеть.',
@@ -51,6 +52,7 @@ async function start(code, remember) {
         if (remember) store([{ code, name }, ...load().filter((x) => x.code !== code)]);
       },
     });
+    if (E2E) window.__session = session; // test seam, inert otherwise
     fail(await session.finished);
   } catch (e) {
     if (e.kind !== 'aborted') fail(ERRORS[e.kind] ?? `Ошибка: ${e.message}`);

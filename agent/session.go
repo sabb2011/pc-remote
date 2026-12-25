@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"image"
 	"log"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -280,6 +282,9 @@ func (s *session) run() {
 	s.sendInfo(mons)
 	lastMons, lastChange, lastAck := time.Now(), time.Now(), time.Now()
 	blind := false
+	var cur cursorReport
+	cur.show = true // force the first report
+	var curHandle uintptr
 
 	tick := time.NewTicker(33 * time.Millisecond)
 	defer tick.Stop()
@@ -331,6 +336,7 @@ func (s *session) run() {
 			s.send(map[string]any{"t": "blind", "on": false})
 			d.reset()
 		}
+		s.sendCursor(mons[i], &cur, &curHandle)
 		rects, q := d.changed(f), p.quality
 		if rects != nil {
 			lastChange = time.Now()
@@ -340,6 +346,31 @@ func (s *session) run() {
 		if len(rects) > 0 && s.sendFrame(f, rects, q) != nil {
 			return
 		}
+	}
+}
+
+type cursorReport struct {
+	x, y float64
+	show bool
+}
+
+// sendCursor reports the pointer as a separate layer over the control channel:
+// its shape (only when it changes) and its position within the shown monitor.
+func (s *session) sendCursor(m monitor, last *cursorReport, lastHandle *uintptr) {
+	x, y, show, h := readCursor()
+	sx := float64(x-m.x) / float64(m.w)
+	sy := float64(y-m.y) / float64(m.h)
+	vis := show && sx >= -0.02 && sx <= 1.02 && sy >= -0.02 && sy <= 1.02
+	if vis && h != 0 && h != *lastHandle {
+		if img, hx, hy, w, ch, ok := cursorImage(h); ok {
+			s.send(map[string]any{"t": "curimg", "png": base64.StdEncoding.EncodeToString(img),
+				"hx": hx, "hy": hy, "w": w, "h": ch})
+			*lastHandle = h
+		}
+	}
+	if vis != last.show || math.Abs(sx-last.x) > 0.0004 || math.Abs(sy-last.y) > 0.0004 {
+		*last = cursorReport{sx, sy, vis}
+		s.send(map[string]any{"t": "cur", "x": sx, "y": sy, "show": vis})
 	}
 }
 

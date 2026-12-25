@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"image/png"
 	"testing"
 	"time"
 	"unsafe"
@@ -61,6 +63,39 @@ func TestCapture(t *testing.T) {
 			f, err := c.grab(m, w)
 			if err != nil || len(f.pix) != f.w*f.h*4 || (w > 0 && f.w != w) {
 				t.Errorf("maxW %d: %dx%d %v", w, f.w, f.h, err)
+			}
+		}
+		return nil
+	})
+}
+
+func TestCursorImage(t *testing.T) {
+	lc := user32.NewProc("LoadCursorW")
+	onThread(func() error {
+		for _, id := range []uintptr{32512, 32513, 32649} { // ARROW, IBEAM, HAND
+			h, _, _ := lc.Call(0, id)
+			data, hx, hy, w, hh, ok := cursorImage(h)
+			if !ok {
+				t.Errorf("id %d: no image", id)
+				continue
+			}
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Errorf("id %d: %v", id, err)
+				continue
+			}
+			n := 0
+			b := img.Bounds()
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					if _, _, _, a := img.At(x, y).RGBA(); a > 0x8000 {
+						n++
+					}
+				}
+			}
+			t.Logf("id %d: %dx%d hot %d,%d opaque %d", id, w, hh, hx, hy, n)
+			if n < 15 {
+				t.Errorf("id %d: nearly empty (%d opaque px)", id, n)
 			}
 		}
 		return nil
