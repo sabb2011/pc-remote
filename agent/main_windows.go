@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -266,6 +267,23 @@ func singleInstance(wait bool) bool {
 	}
 }
 
+// trimMemory keeps the idle footprint small: a cap so the garbage collector
+// runs sooner, and giving memory back to Windows whenever nobody is connected.
+// During a session capture buffers are reused, so this does not slow it down.
+func (a *app) trimMemory() {
+	debug.SetGCPercent(40)
+	debug.SetMemoryLimit(128 << 20)
+	for {
+		time.Sleep(30 * time.Second)
+		a.mu.Lock()
+		idle := a.srv == nil || !a.active
+		a.mu.Unlock()
+		if idle {
+			debug.FreeOSMemory()
+		}
+	}
+}
+
 func main() {
 	enableDPIAwareness()
 	if !singleInstance(slices.Contains(os.Args, "-wait")) {
@@ -286,6 +304,7 @@ func main() {
 		message("Не удалось прочитать или сохранить настройки в " + a.dir + ":\n" + err.Error())
 		return
 	}
+	go a.trimMemory()
 	systray.Run(func() { a.ready(!slices.Contains(os.Args, "-quiet")) }, nil)
 }
 
