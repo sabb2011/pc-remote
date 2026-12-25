@@ -1,4 +1,4 @@
-import { Touch } from './touch.js?v=3';
+import { Touch } from './touch.js?v=4';
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,6 +33,7 @@ export class Session {
     $('stage').appendChild(this.rc);
     this.cur = { x: 0.5, y: 0.5, hx: 0, hy: 0, w: 0, h: 0 };
     this.curShown = false; // debounced: a one-frame "hidden" must not blink
+    this.diag = { img: 0, pos: 0, hide: 0, frames: 0 }; // live diagnostics for the View panel
     this.view = { zoom: 1, x: 0, y: 0 };
     this.mods = new Set();
     this.viewOnly = false; // "watch only": the site sends nothing to the PC
@@ -102,8 +103,10 @@ export class Session {
     } else if (m.t === 'curimg') {
       // The same shape can be re-sent many times (Windows hands out new cursor
       // handles for one arrow); reloading it each time is what makes it blink.
+      this.diag.img++;
       const url = 'data:image/png;base64,' + m.png;
       if (url === this.curUrl) return;
+      this.diag.imgNew = (this.diag.imgNew || 0) + 1;
       this.curUrl = url;
       const img = new Image();
       img.onload = () => {
@@ -114,6 +117,8 @@ export class Session {
       };
       img.src = url;
     } else if (m.t === 'cur') {
+      this.diag.pos++;
+      if (!m.show) this.diag.hide++;
       Object.assign(this.cur, { x: m.x, y: m.y });
       this.showCursor(m.show);
     } else if (m.t === 'blind') {
@@ -158,6 +163,7 @@ export class Session {
           }
           list.forEach((img, i) => { this.g.drawImage(img, rects[i].x, rects[i].y); img.close(); });
           if (!this.gotFrame) { this.gotFrame = true; this.notice(''); }
+          this.diag.frames++;
         } finally { this.send({ t: 'ack', f: id }); }
       }).catch(() => {});
     }
@@ -395,6 +401,7 @@ export class Session {
 
   panel(name) {
     this.open = name;
+    clearInterval(this.diagTimer);
     for (const p of ['Keys', 'Clip', 'View']) $('b' + p).setAttribute('aria-expanded', p === name);
     const box = $('panel');
     box.hidden = !name;
@@ -456,5 +463,16 @@ export class Session {
       }
       this.panel(null);
     };
+    // Live diagnostics, so we can see why the cursor behaves as it does.
+    const diag = Object.assign(document.createElement('p'), { className: 'hint' });
+    diag.style.marginTop = '12px';
+    $('panel').append(diag);
+    const update = () => {
+      const d = this.diag;
+      diag.textContent = `Диагностика · кадров: ${d.frames} · курсор-картинок: ${d.img} (разных: ${d.imgNew || 0}) · позиций: ${d.pos} · из них «скрыт»: ${d.hide} · показан сейчас: ${this.rc.hidden ? 'нет' : 'да'}`;
+    };
+    update();
+    this.diagTimer = setInterval(update, 250);
+    this.off.signal.addEventListener('abort', () => clearInterval(this.diagTimer), { once: true });
   }
 }
