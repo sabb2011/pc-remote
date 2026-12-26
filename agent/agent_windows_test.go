@@ -1,7 +1,11 @@
 package main
 
 import (
+	"os"
+	"strings"
+
 	"bytes"
+	"golang.org/x/sys/windows/registry"
 	"image/png"
 	"testing"
 	"time"
@@ -100,4 +104,30 @@ func TestCursorImage(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestAutostartInstall(t *testing.T) {
+	a := &app{dir: t.TempDir()}
+	if err := a.setAutostart(true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	defer a.setAutostart(false)
+	if !a.autostart() {
+		t.Error("autostart should report on")
+	}
+	if _, err := os.Stat(a.installedExe()); err != nil {
+		t.Errorf("stable copy missing: %v", err)
+	}
+	k, _ := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	v, _, _ := k.GetStringValue("PCRemote")
+	k.Close()
+	if !strings.Contains(v, a.installedExe()) {
+		t.Errorf("Run value %q does not point at the stable copy", v)
+	}
+	if err := a.setAutostart(false); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if a.autostart() {
+		t.Error("autostart should report off")
+	}
 }

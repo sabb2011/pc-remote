@@ -228,31 +228,75 @@ func message(text string) {
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
-func autostartCommand() string {
-	exe, _ := os.Executable()
-	return `"` + exe + `" -quiet`
+// installedExe is a stable copy of the program inside the config folder.
+// Autostart points here, so it keeps working even if the downloaded file is
+// moved, renamed or cleaned out of Downloads.
+func (a *app) installedExe() string { return filepath.Join(a.dir, "PCRemote.exe") }
+
+// installSelf copies the running program to the stable path and returns it.
+func (a *app) installSelf() (string, error) {
+	target := a.installedExe()
+	exe, err := os.Executable()
+	if err != nil {
+		return target, err
+	}
+	if strings.EqualFold(exe, target) {
+		return target, nil // already running from the stable copy
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		return target, err
+	}
+	tmp := target + ".new"
+	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+		return target, err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		os.Remove(tmp)
+		return target, err
+	}
+	return target, nil
 }
 
-func autostart() bool {
+func autostartCommand(exe string) string { return `"` + exe + `" -quiet` }
+
+func (a *app) autostart() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
 	if err != nil {
 		return false
 	}
 	defer k.Close()
 	v, _, err := k.GetStringValue("PCRemote")
-	return err == nil && strings.EqualFold(v, autostartCommand())
+	return err == nil && strings.EqualFold(v, autostartCommand(a.installedExe()))
 }
 
-func setAutostart(on bool) error {
+func (a *app) setAutostart(on bool) error {
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer k.Close()
-	if on {
-		return k.SetStringValue("PCRemote", autostartCommand())
+	if !on {
+		return k.DeleteValue("PCRemote")
 	}
-	return k.DeleteValue("PCRemote")
+	exe, err := a.installSelf()
+	if err != nil {
+		return err
+	}
+	return k.SetStringValue("PCRemote", autostartCommand(exe))
+}
+
+// refreshInstall keeps the stable copy up to date when a newer build is run
+// from elsewhere, so autostart launches the current version after a reboot.
+func (a *app) refreshInstall() {
+	if !a.autostart() {
+		return
+	}
+	if exe, err := os.Executable(); err == nil && !strings.EqualFold(exe, a.installedExe()) {
+		if _, err := a.installSelf(); err != nil {
+			log.Printf("refresh install: %v", err)
+		}
+	}
 }
 
 func elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
@@ -272,8 +316,8 @@ func taskInstalled() bool {
 	return hidden(exec.Command("schtasks", "/Query", "/TN", taskName)).Run() == nil
 }
 
-func installTask() error {
-	exe, err := os.Executable()
+func (a *app) installTask() error {
+	exe, err := a.installSelf()
 	if err != nil {
 		return err
 	}
@@ -364,7 +408,7 @@ func (a *app) ready(showCode bool) {
 	code := systray.AddMenuItem("Показать код доступа", "")
 	a.kick = systray.AddMenuItem("Отключить того, кто подключён", "")
 	enabled := systray.AddMenuItemCheckbox("Разрешить удалённый доступ", "", true)
-	auto := systray.AddMenuItemCheckbox("Запускать вместе с Windows", "", autostart())
+	auto := systray.AddMenuItemCheckbox("Запускать вместе с Windows", "", a.autostart())
 	lock := systray.AddMenuItemCheckbox("Родительская защита (только администратор)", "", a.cfg.Locked)
 	systray.AddSeparator()
 	admin := systray.AddMenuItem("Перезапустить от администратора", "")
@@ -375,6 +419,7 @@ func (a *app) ready(showCode bool) {
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Выход", "")
 
+	a.refreshInstall() // keep the autostart copy current when a new build is run
 	if err := a.start(); err != nil {
 		log.Printf("start: %v", err)
 	}
@@ -421,7 +466,7 @@ func (a *app) ready(showCode bool) {
 				}
 				var err error
 				if want {
-					err = installTask()
+					err = a.installTask()
 				} else {
 					err = removeTask()
 				}
@@ -439,10 +484,11 @@ func (a *app) ready(showCode bool) {
 					continue
 				}
 				on := !auto.Checked()
-				if err := setAutostart(on); err != nil {
+				if err := a.setAutostart(on); err != nil {
 					message("Не удалось изменить автозапуск: " + err.Error())
 				} else if on {
 					auto.Check()
+					message("Автозапуск включён.\n\nПрограмма скопирована в постоянную папку и будет сама запускаться при входе в Windows — даже если исходный файл в «Загрузках» удалить или переместить.")
 				} else {
 					auto.Uncheck()
 				}
