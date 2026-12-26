@@ -40,7 +40,14 @@ jobs:
           GOARCH: amd64
           CGO_ENABLED: 0
           SITE: ${{ steps.pages.outputs.base_url }}/
-        run: go build -trimpath -ldflags "-s -w -H windowsgui -X main.siteURL=$SITE" -o ../site/PCRemote.exe .
+        run: |
+          go build -trimpath -ldflags "-s -w -H windowsgui -X main.siteURL=$SITE" -o PCRemote.exe .
+          cp PCRemote.exe ../site/PCRemote.exe
+      - name: Установщик (NSIS)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+          cd agent && makensis -V2 installer.nsi
+          cp PCRemote-Setup.exe ../site/PCRemote-Setup.exe
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }
       - id: publish
